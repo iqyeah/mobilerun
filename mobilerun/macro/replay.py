@@ -13,8 +13,14 @@ from typing import Any, Dict, Optional
 from mobilerun_core_local.driver.android import AndroidDriver
 
 from mobilerun.agent.utils.trajectory import Trajectory
+from mobilerun.macro.fingerprint import (
+    phash_distance,
+    phash_screenshot_region,
+    region_screenshot_bytes,
+    visual_confirm,
+)
 from mobilerun.macro.handoff import run_agent_handoff
-from mobilerun.macro.matcher import StateMatchResult, compare_states
+from mobilerun.macro.matcher import StateMatchResult, compare_states, match_target_a11y
 from mobilerun.macro.state import (
     MACRO_SCHEMA_VERSION,
     UNSUPPORTED_SCHEMA_MESSAGE,
@@ -38,6 +44,9 @@ class MacroPlayer:
     on Android devices using AndroidDriver.
     """
 
+    # Schema 3.0 default tolerance for region pHash comparison (of 64 bits).
+    DEFAULT_PHASH_THRESHOLD = 10
+
     def __init__(
         self,
         device_serial: str = None,
@@ -50,6 +59,8 @@ class MacroPlayer:
         provider: Optional[str] = None,
         model: Optional[str] = None,
         config_path: Optional[str] = None,
+        visual_endpoint: Optional[Dict[str, Any]] = None,
+        phash_threshold: int = DEFAULT_PHASH_THRESHOLD,
     ):
         """
         Initialize the MacroPlayer.
@@ -68,6 +79,8 @@ class MacroPlayer:
         self.provider = provider
         self.model = model
         self.config_path = config_path
+        self.visual_endpoint = visual_endpoint
+        self.phash_threshold = phash_threshold
         self.last_divergence: Optional[Dict[str, Any]] = None
         self.state_provider = None
         self.driver: AndroidDriver | None = None
@@ -179,6 +192,132 @@ class MacroPlayer:
                 return False, last_state, last_result
 
             await asyncio.sleep(self.state_poll_interval)
+
+    async def _current_screenshot(self) -> Optional[bytes]:
+        """Current screenshot bytes (None when the driver cannot provide one)."""
+        try:
+            driver = await self._initialize_driver()
+            return await driver.screenshot()
+        except Exception as e:
+            logger.debug("Failed to capture replay screenshot: %s", e)
+            return None
+
+    async def wait_for_step_target(
+        self, action: Dict[str, Any], step_number: int
+    ) -> tuple[bool, str, Optional[tuple[int, int]], Optional[Dict[str, Any]], Optional[str]]:
+        """Schema 3.0 element-level readiness ladder for a targeted action.
+
+        Level order (each level retries until the state timeout):
+          1. "a11y" — semantic node match (resource_id/text/description); on
+             success the fresh bounds center is returned as resolved_point.
+          2. "phash" — recorded region perceptual hash matches the current
+             screenshot region (Hamming distance within phash_threshold).
+          3. "vlm" — multimodal confirmation of the region against the
+             recorded ocr/vlm cues (requires visual_endpoint).
+
+        Returns (ready, level, resolved_point, current_state, reason);
+        resolved_point is only set by the a11y level (fresh bounds center).
+        """
+        target = action.get("target")
+        if not isinstance(target, dict):
+            return False, "untargeted", None, None, "action has no target"
+        a11y = target.get("a11y") if isinstance(target.get("a11y"), dict) else None
+        visual = target.get("visual") if isinstance(target.get("visual"), dict) else None
+        region = (visual or {}).get("region")
+        recorded_hash = (visual or {}).get("phash")
+
+        deadline = time.monotonic() + self.state_timeout
+        last_state: Optional[Dict[str, Any]] = None
+        last_reason = "target not found"
+
+        while True:
+            current_state = await self.get_current_state_snapshot()
+            last_state = current_state
+
+            if a11y is not None:
+                node = match_target_a11y(a11y, current_state)
+                if node is not None:
+                    bounds = node.get("bounds") or {}
+                    center_x = bounds.get("center_x")
+                    center_y = bounds.get("center_y")
+                    resolved = (
+                        (int(center_x), int(center_y))
+                        if center_x is not None and center_y is not None
+                        else None
+                    )
+                    return True, "a11y", resolved, current_state, None
+                last_reason = "a11y target not found in current state"
+
+            if region and recorded_hash:
+                screenshot = await self._current_screenshot()
+                current_hash = (
+                    phash_screenshot_region(screenshot, region)
+                    if screenshot is not None
+                    else None
+                )
+                distance = phash_distance(recorded_hash, current_hash)
+                if distance is not None and distance <= self.phash_threshold:
+                    return True, "phash", None, current_state, None
+                last_reason = (
+                    f"region pHash mismatch (distance={distance})"
+                    if distance is not None
+                    else "region pHash unavailable"
+                )
+
+            if (
+                region
+                and self.visual_endpoint
+                and ((visual or {}).get("ocr_text") or (visual or {}).get("vlm_desc"))
+            ):
+                screenshot = await self._current_screenshot()
+                region_shot = (
+                    region_screenshot_bytes(screenshot, region)
+                    if screenshot is not None
+                    else None
+                )
+                confirmed = visual_confirm(
+                    self.visual_endpoint,
+                    region_shot,
+                    (visual or {}).get("ocr_text"),
+                    (visual or {}).get("vlm_desc"),
+                )
+                if confirmed is True:
+                    return True, "vlm", None, current_state, None
+                if confirmed is False:
+                    last_reason = "visual confirmation rejected the region"
+
+            if time.monotonic() >= deadline:
+                logger.error(
+                    "Target ladder failed before step %s: %s",
+                    step_number,
+                    last_reason,
+                )
+                return False, "none", None, last_state, last_reason
+
+            await asyncio.sleep(self.state_poll_interval)
+
+    async def _diverge(
+        self,
+        description: str,
+        divergence: Dict[str, Any],
+        current_state: Optional[Dict[str, Any]],
+        remaining_actions: list,
+    ) -> bool:
+        """Record divergence and apply the on_mismatch policy."""
+        self.last_divergence = divergence
+        if self.on_mismatch == "agent":
+            logger.warning("🤖 Handing off to agent after macro divergence")
+            return await self.handoff_runner(
+                goal=description,
+                device_serial=self.device_serial,
+                provider=self.provider,
+                model=self.model,
+                config_path=self.config_path,
+                divergence=divergence,
+                current_state=current_state or {},
+                remaining_actions=remaining_actions,
+            )
+        return False
 
     async def replay_action(
         self, action: Dict[str, Any], current_state: Optional[Dict[str, Any]] = None
@@ -362,29 +501,65 @@ class MacroPlayer:
             if description_text:
                 logger.info(f"   Description: {description_text}")
 
-            state_matched, current_state, match_result = await self.wait_for_pre_state(
-                action.get("pre_state"), i
+            target = action.get("target")
+            has_ladder_target = isinstance(target, dict) and (
+                target.get("a11y") or target.get("visual")
             )
-            if not state_matched:
-                self.last_divergence = {
-                    "step": i,
-                    "action_type": action_type,
-                    "reason": match_result.reason if match_result else "state mismatch",
-                    "score": match_result.score if match_result else None,
-                }
-                if self.on_mismatch == "agent":
-                    logger.warning("🤖 Handing off to agent after macro divergence")
-                    return await self.handoff_runner(
-                        goal=description,
-                        device_serial=self.device_serial,
-                        provider=self.provider,
-                        model=self.model,
-                        config_path=self.config_path,
-                        divergence=self.last_divergence,
-                        current_state=current_state or {},
-                        remaining_actions=macro_data["actions"][i - 1 :],
+            if has_ladder_target:
+                # Schema 3.0: element-level verification ladder replaces the
+                # full-screen pre_state guard for targeted actions.
+                (
+                    target_ready,
+                    level,
+                    resolved_point,
+                    current_state,
+                    ladder_reason,
+                ) = await self.wait_for_step_target(action, i)
+                if target_ready:
+                    logger.info("   🎯 Target verified (ladder level: %s)", level)
+                    if resolved_point is not None and action_type == "tap":
+                        action = {
+                            **action,
+                            "x": resolved_point[0],
+                            "y": resolved_point[1],
+                        }
+                        logger.info(
+                            "   ↳ Retargeted tap to fresh bounds center (%s, %s)",
+                            action["x"],
+                            action["y"],
+                        )
+                else:
+                    return await self._diverge(
+                        description,
+                        {
+                            "step": i,
+                            "action_type": action_type,
+                            "reason": ladder_reason or "target verification failed",
+                            "score": None,
+                            "verification": "target-ladder",
+                        },
+                        current_state,
+                        macro_data["actions"][i - 1 :],
                     )
-                return False
+            else:
+                state_matched, current_state, match_result = await self.wait_for_pre_state(
+                    action.get("pre_state"), i
+                )
+                if not state_matched:
+                    return await self._diverge(
+                        description,
+                        {
+                            "step": i,
+                            "action_type": action_type,
+                            "reason": (
+                                match_result.reason if match_result else "state mismatch"
+                            ),
+                            "score": match_result.score if match_result else None,
+                            "verification": "screen-state",
+                        },
+                        current_state,
+                        macro_data["actions"][i - 1 :],
+                    )
 
             # Execute the action
             success = await self.replay_action(action, current_state=current_state)

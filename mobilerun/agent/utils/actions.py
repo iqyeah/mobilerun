@@ -15,6 +15,11 @@ if TYPE_CHECKING:
 from mobilerun.agent.action_result import ActionResult
 from mobilerun.agent.oneflows.app_starter_workflow import AppStarter
 from mobilerun.agent.utils.errors import describe_error
+from mobilerun.macro.fingerprint import (
+    build_target,
+    element_at_point,
+    element_by_index,
+)
 from mobilerun.tools.helpers.coordinate import NORMALIZED_MAX, to_normalized
 
 logger = logging.getLogger("mobilerun")
@@ -208,6 +213,7 @@ def _record_macro_action(
     action: dict,
     *,
     pre_ui=None,
+    target=None,
 ) -> None:
     recorder = _macro_recorder(ctx)
     if recorder is None:
@@ -215,6 +221,65 @@ def _record_macro_action(
     recorder.record_action(
         action,
         pre_ui=pre_ui if pre_ui is not None else getattr(ctx, "ui", None),
+        target=target,
+    )
+
+
+def _ui_elements(pre_ui):
+    """Elements list of a UI-state snapshot (UIState object or dict)."""
+    if pre_ui is None:
+        return None
+    elements = getattr(pre_ui, "elements", None)
+    if elements is None and isinstance(pre_ui, dict):
+        elements = pre_ui.get("elements")
+    return elements
+
+
+def _ui_dimension(pre_ui, name: str):
+    value = getattr(pre_ui, name, None)
+    if value is None and isinstance(pre_ui, dict):
+        value = pre_ui.get(name)
+    return value
+
+
+async def _macro_action_target(
+    ctx: "ActionContext",
+    pre_ui,
+    *,
+    index=None,
+    point=None,
+):
+    """Schema 3.0 fingerprint collection for the action target element.
+
+    Resolves the element by index or by screen point on the pre-action UI
+    state, then builds the a11y candidate and the visual region fingerprint
+    (with pHash when a screenshot is available). Returns None when no
+    element can be resolved — callers then decline to record the step.
+    """
+    if _macro_recorder(ctx) is None:
+        return None
+    elements = _ui_elements(pre_ui)
+    element = None
+    if index is not None:
+        element = element_by_index(elements, index)
+    if element is None and point is not None:
+        element = element_at_point(elements, *point)
+    if element is None:
+        return None
+    width = _ui_dimension(pre_ui, "screen_width")
+    height = _ui_dimension(pre_ui, "screen_height")
+    screenshot = None
+    if width and height:
+        try:
+            screenshot = await ctx.driver.screenshot()
+        except Exception as e:
+            logger.debug(f"Failed to capture target fingerprint screenshot: {e}")
+    return build_target(
+        element,
+        elements,
+        screenshot=screenshot,
+        screen_width=width,
+        screen_height=height,
     )
 
 
@@ -262,11 +327,18 @@ async def click(index: int, *, ctx: "ActionContext") -> ActionResult:
         pre_ui = await _macro_pre_ui(ctx)
         x, y = ctx.ui.get_element_coords(index)
         await ctx.driver.tap(x, y)
-        _record_macro_action(
-            ctx,
-            {"action_type": "tap", "x": x, "y": y},
-            pre_ui=pre_ui,
-        )
+        target = await _macro_action_target(ctx, pre_ui, index=index)
+        if target is None:
+            logger.warning(
+                "Macro step declined: no element fingerprint for click(%s)", index
+            )
+        else:
+            _record_macro_action(
+                ctx,
+                {"action_type": "tap", "x": x, "y": y},
+                pre_ui=pre_ui,
+                target=target,
+            )
 
         info = ctx.ui.get_element_info(index)
         detail_parts = [
@@ -293,18 +365,25 @@ async def long_press(index: int, *, ctx: "ActionContext") -> ActionResult:
         pre_ui = await _macro_pre_ui(ctx)
         x, y = ctx.ui.get_element_coords(index)
         await ctx.driver.swipe(x, y, x, y, 1000)
-        _record_macro_action(
-            ctx,
-            {
-                "action_type": "swipe",
-                "start_x": x,
-                "start_y": y,
-                "end_x": x,
-                "end_y": y,
-                "duration_ms": 1000,
-            },
-            pre_ui=pre_ui,
-        )
+        target = await _macro_action_target(ctx, pre_ui, index=index)
+        if target is None:
+            logger.warning(
+                "Macro step declined: no element fingerprint for long_press(%s)", index
+            )
+        else:
+            _record_macro_action(
+                ctx,
+                {
+                    "action_type": "swipe",
+                    "start_x": x,
+                    "start_y": y,
+                    "end_x": x,
+                    "end_y": y,
+                    "duration_ms": 1000,
+                },
+                pre_ui=pre_ui,
+                target=target,
+            )
         return ActionResult(
             success=True,
             summary=(
@@ -324,18 +403,26 @@ async def long_press_at(x: int, y: int, *, ctx: "ActionContext") -> ActionResult
         pre_ui = await _macro_pre_ui(ctx)
         abs_x, abs_y = _convert_action_point(x, y, ctx=ctx)
         await ctx.driver.swipe(abs_x, abs_y, abs_x, abs_y, 1000)
-        _record_macro_action(
-            ctx,
-            {
-                "action_type": "swipe",
-                "start_x": abs_x,
-                "start_y": abs_y,
-                "end_x": abs_x,
-                "end_y": abs_y,
-                "duration_ms": 1000,
-            },
-            pre_ui=pre_ui,
-        )
+        target = await _macro_action_target(ctx, pre_ui, point=(abs_x, abs_y))
+        if target is None:
+            logger.warning(
+                "Macro step declined: no element fingerprint for "
+                f"long_press_at({abs_x}, {abs_y})"
+            )
+        else:
+            _record_macro_action(
+                ctx,
+                {
+                    "action_type": "swipe",
+                    "start_x": abs_x,
+                    "start_y": abs_y,
+                    "end_x": abs_x,
+                    "end_y": abs_y,
+                    "duration_ms": 1000,
+                },
+                pre_ui=pre_ui,
+                target=target,
+            )
         return ActionResult(
             success=True,
             summary=f"Long pressed at {_summary_point(x, y, abs_x, abs_y, ctx=ctx)}",
@@ -353,11 +440,19 @@ async def click_at(x: int, y: int, *, ctx: "ActionContext") -> ActionResult:
         pre_ui = await _macro_pre_ui(ctx)
         abs_x, abs_y = _convert_action_point(x, y, ctx=ctx)
         await ctx.driver.tap(abs_x, abs_y)
-        _record_macro_action(
-            ctx,
-            {"action_type": "tap", "x": abs_x, "y": abs_y},
-            pre_ui=pre_ui,
-        )
+        target = await _macro_action_target(ctx, pre_ui, point=(abs_x, abs_y))
+        if target is None:
+            logger.warning(
+                "Macro step declined: no element fingerprint for "
+                f"tap({abs_x}, {abs_y})"
+            )
+        else:
+            _record_macro_action(
+                ctx,
+                {"action_type": "tap", "x": abs_x, "y": abs_y},
+                pre_ui=pre_ui,
+                target=target,
+            )
         return ActionResult(
             success=True,
             summary=f"Tapped at {_summary_point(x, y, abs_x, abs_y, ctx=ctx)}",
@@ -381,11 +476,19 @@ async def click_area(
         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
         abs_x, abs_y = _convert_action_point(cx, cy, ctx=ctx)
         await ctx.driver.tap(abs_x, abs_y)
-        _record_macro_action(
-            ctx,
-            {"action_type": "tap", "x": abs_x, "y": abs_y},
-            pre_ui=pre_ui,
-        )
+        target = await _macro_action_target(ctx, pre_ui, point=(abs_x, abs_y))
+        if target is None:
+            logger.warning(
+                "Macro step declined: no element fingerprint for "
+                f"click_area({abs_x}, {abs_y})"
+            )
+        else:
+            _record_macro_action(
+                ctx,
+                {"action_type": "tap", "x": abs_x, "y": abs_y},
+                pre_ui=pre_ui,
+                target=target,
+            )
         return ActionResult(
             success=True,
             summary=(
@@ -408,19 +511,33 @@ async def type_text(
         if index is not None and index != -1:
             x, y = ctx.ui.get_element_coords(index)
             await ctx.driver.tap(x, y)
-            _record_macro_action(
-                ctx,
-                {"action_type": "tap", "x": x, "y": y},
-                pre_ui=pre_ui,
-            )
+            tap_target = await _macro_action_target(ctx, pre_ui, index=index)
+            if tap_target is None:
+                logger.warning(
+                    "Macro step declined: no element fingerprint for "
+                    f"focus tap on index {index}"
+                )
+            else:
+                _record_macro_action(
+                    ctx,
+                    {"action_type": "tap", "x": x, "y": y},
+                    pre_ui=pre_ui,
+                    target=tap_target,
+                )
             pre_ui = await _macro_pre_ui_after_focus_tap(ctx)
 
         success = await ctx.driver.input_text(text, clear)
         if success:
+            input_target = (
+                await _macro_action_target(ctx, pre_ui, index=index)
+                if index is not None and index != -1
+                else None
+            )
             _record_macro_action(
                 ctx,
                 {"action_type": "input_text", "text": text, "clear": clear},
                 pre_ui=pre_ui,
+                target=input_target,
             )
             return ActionResult(
                 success=True, summary=f"Text typed successfully (clear={clear})"
@@ -503,6 +620,11 @@ async def swipe(
         end_x, end_y = _convert_action_point(*coordinate2, ctx=ctx)
         duration_ms = int(duration * 1000)
         await ctx.driver.swipe(start_x, start_y, end_x, end_y, duration_ms=duration_ms)
+        # Scroll gestures often start on anonymous content; the start-element
+        # fingerprint is best-effort and never declines the step.
+        swipe_target = await _macro_action_target(
+            ctx, pre_ui, point=(start_x, start_y)
+        )
         _record_macro_action(
             ctx,
             {
@@ -514,6 +636,7 @@ async def swipe(
                 "duration_ms": duration_ms,
             },
             pre_ui=pre_ui,
+            target=swipe_target,
         )
         return ActionResult(
             success=True,
@@ -642,15 +765,28 @@ async def type_secret(
         if index != -1:
             x, y = ctx.ui.get_element_coords(index)
             await ctx.driver.tap(x, y)
-            _record_macro_action(
-                ctx,
-                {"action_type": "tap", "x": x, "y": y},
-                pre_ui=pre_ui,
-            )
+            tap_target = await _macro_action_target(ctx, pre_ui, index=index)
+            if tap_target is None:
+                logger.warning(
+                    "Macro step declined: no element fingerprint for "
+                    f"focus tap on index {index}"
+                )
+            else:
+                _record_macro_action(
+                    ctx,
+                    {"action_type": "tap", "x": x, "y": y},
+                    pre_ui=pre_ui,
+                    target=tap_target,
+                )
             pre_ui = await _macro_pre_ui_after_focus_tap(ctx)
 
         ok = await ctx.driver.input_text(secret_value)
         if ok:
+            input_target = (
+                await _macro_action_target(ctx, pre_ui, index=index)
+                if index != -1
+                else None
+            )
             _record_macro_action(
                 ctx,
                 {
@@ -659,6 +795,7 @@ async def type_secret(
                     "clear": False,
                 },
                 pre_ui=pre_ui,
+                target=input_target,
             )
             return ActionResult(
                 success=True,

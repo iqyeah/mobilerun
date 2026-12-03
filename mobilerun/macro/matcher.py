@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from mobilerun.macro.state import node_semantic_key
 
@@ -65,3 +65,37 @@ def _phone_score(saved_state: Dict[str, Any], current_state: Dict[str, Any]) -> 
         1 for field in fields if saved_phone.get(field) == current_phone.get(field)
     )
     return matches / len(fields)
+
+
+def match_target_a11y(
+    target_a11y: Dict[str, Any],
+    current_state: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Match a target a11y candidate against a normalized current state.
+
+    Candidate order: resource_id (+ tree-order instance) -> text ->
+    content_description. Returns the matched normalized node (bounds
+    included) or None.
+    """
+    nodes = [n for n in current_state.get("nodes", []) if isinstance(n, dict)]
+    resource_id = target_a11y.get("resource_id")
+    if resource_id:
+        matches = [n for n in nodes if n.get("resource_id") == resource_id]
+        if matches:
+            rid_instance = target_a11y.get("rid_instance")
+            if isinstance(rid_instance, int) and rid_instance > 0:
+                if rid_instance < len(matches):
+                    return matches[rid_instance]
+            else:
+                return matches[0]
+    text = target_a11y.get("text")
+    if text:
+        for node in nodes:
+            if node.get("text") == text:
+                return node
+    description = target_a11y.get("description")
+    if description:
+        for node in nodes:
+            if node.get("content_description") == description:
+                return node
+    return None

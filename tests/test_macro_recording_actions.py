@@ -92,6 +92,9 @@ def test_element_click_records_pre_state_without_target_hint():
     assert action["y"] == 40
     assert action["pre_state"]["nodes"]
     assert "target_hint" not in action
+    # schema 3.0: the step carries its element fingerprint target
+    assert action["target"]["a11y"]["resource_id"] == "com.example:id/name"
+    assert action["target"]["visual"]["region"] == [0.025, 0.025, 0.25, 0.05]
 
 
 def test_type_text_with_index_records_input_with_refreshed_pre_state():
@@ -126,8 +129,10 @@ def test_type_text_with_index_records_input_with_refreshed_pre_state():
     ]
     assert recorder.actions[0]["pre_state"]["nodes"][0]["focused"] is None
     assert "target_hint" not in recorder.actions[0]
+    assert recorder.actions[0]["target"]["a11y"]["resource_id"] == "com.example:id/name"
     assert recorder.actions[1]["pre_state"]["nodes"][0]["focused"] is True
     assert "target_hint" not in recorder.actions[1]
+    assert recorder.actions[1]["target"]["a11y"]["resource_id"] == "com.example:id/name"
 
 
 def test_type_secret_records_replayable_secret_action_not_placeholder():
@@ -168,6 +173,8 @@ def test_type_secret_records_replayable_secret_action_not_placeholder():
     assert "text" not in secret_action
     assert "target_hint" not in recorder.actions[0]
     assert "target_hint" not in secret_action
+    assert recorder.actions[0]["target"]["a11y"]["resource_id"] == "com.example:id/name"
+    assert secret_action["target"]["a11y"]["resource_id"] == "com.example:id/name"
     assert secret_action["pre_state"]["nodes"][0]["focused"] is True
     serialized = str(recorder.actions)
     assert "super-secret-password" not in serialized

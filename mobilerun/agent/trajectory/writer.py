@@ -11,7 +11,7 @@ import aiofiles
 from aiofiles import ospath
 from PIL import Image
 
-from mobilerun.macro.state import MACRO_SCHEMA_VERSION
+from mobilerun.macro.state import MACRO_SCHEMA_VERSION, normalize_target
 
 logger = logging.getLogger("mobilerun")
 
@@ -380,10 +380,19 @@ class TrajectoryWriter:
         if not macro_snapshot:
             return None
 
-        macro_actions = [
-            {key: value for key, value in action.items() if key != "target_hint"}
-            for action in macro_snapshot
-        ]
+        macro_actions = []
+        for action in macro_snapshot:
+            # Schema 3.0: keep the recorded element fingerprint, normalized at
+            # the export boundary; legacy driver-log target hints stay stripped.
+            exported = {
+                key: value for key, value in action.items() if key != "target_hint"
+            }
+            target = normalize_target(exported.get("target"))
+            if target is not None:
+                exported["target"] = target
+            else:
+                exported.pop("target", None)
+            macro_actions.append(exported)
         macro_data = {
             "macro_schema_version": MACRO_SCHEMA_VERSION,
             "version": MACRO_SCHEMA_VERSION,

@@ -85,7 +85,7 @@ def test_guarded_replay_waits_until_expected_state_appears_then_taps_saved_coord
         [_raw_state(text="Loading"), _raw_state(bounds="50,100,250,180")]
     )
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "continue",
         "actions": [_macro_action(saved_state)],
     }
@@ -107,7 +107,7 @@ def test_replay_ignores_stale_target_hint_and_uses_recorded_coordinates():
     )
     player.driver = FakeDriver([_raw_state(bounds="50,100,250,180")])
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "continue",
         "actions": [action],
     }
@@ -128,7 +128,7 @@ def test_stop_mode_aborts_on_state_mismatch_with_divergence_report():
     )
     player.driver = FakeDriver([_raw_state(text="Delete")])
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "continue",
         "actions": [_macro_action(saved_state)],
     }
@@ -158,7 +158,7 @@ def test_agent_mode_hands_off_at_mismatch_and_does_not_resume_macro_replay():
     )
     player.driver = FakeDriver([_raw_state(text="Delete")])
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "finish task",
         "actions": [
             _macro_action(saved_state),
@@ -213,7 +213,7 @@ def test_type_secret_replay_resolves_secret_without_logging_value():
     player.driver = FakeDriver([_raw_state()])
     player.credential_manager = FakeCredentialManager({"login_password": "s3cr3t"})
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "type secret",
         "actions": [
             {
@@ -237,7 +237,7 @@ def test_type_secret_replay_fails_without_typing_when_secret_missing():
     player.driver = FakeDriver([_raw_state()])
     player.credential_manager = FakeCredentialManager({})
     macro_data = {
-        "macro_schema_version": "2.0",
+        "macro_schema_version": "3.0",
         "description": "type secret",
         "actions": [
             {

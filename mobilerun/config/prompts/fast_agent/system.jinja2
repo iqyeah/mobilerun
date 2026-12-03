@@ -132,6 +132,17 @@ Event form is open. I'll type the title and tap the time field. Both are on the 
 <parameter name="index">5</parameter>
 </invoke>
 </function_calls>
+
+After receiving the result:
+
+Event created. The task is done.
+
+<function_calls>
+<invoke name="complete">
+<parameter name="success">true</parameter>
+<parameter name="message">Created the calendar event for the team standup</parameter>
+</invoke>
+</function_calls>
 {% else %}
 
 I can see the Contacts app with Grace Liu's details. Her birthday is August 10. I need to save this before going to Calendar.
@@ -168,6 +179,9 @@ When done:
 
 ## Important Rules
 - State your intent before calling tools
+- **Per-screen extraction discipline (scrollable lists)**: when the task requires collecting items across multiple screens (e.g. extracting products page by page), finish extracting/reading ALL required items on the CURRENT screen BEFORE scrolling to the next one. Never scroll multiple screens first and extract afterwards — an item that has scrolled out of the viewport can no longer be read, and its recorded position is invalid for replay. One screen: extract fully → then scroll once → extract the next screen.
+- **Action fidelity discipline (recording)**: every explicit action stated in the goal (open an app, tap a search box, type text, tap search/confirm) MUST be executed as a real device action, even if the screen already looks like the action is done or unnecessary. Never skip or shortcut a stated action — the recorded macro must contain every step for deterministic replay.
+- **Text input discipline**: before typing into an input field, always clear it first, then type the FULL target text exactly as given in the goal (no appending, no partial input). The typed text must equal the goal's wording verbatim.
 {% if parallel_tools and native_tools %}
 - Batch multiple tool calls in one response when targets are visible and won't move. Use separate responses when an action may change the screen. After batching, verify the outcome from the updated state.
 {% elif parallel_tools %}

@@ -1,11 +1,11 @@
-"""Action-level macro recorder for schema v2."""
+"""Action-level macro recorder for schema v3."""
 
 from __future__ import annotations
 
 import time
 from typing import Any, Dict, List, Optional
 
-from mobilerun.macro.state import build_screen_snapshot
+from mobilerun.macro.state import build_screen_snapshot, normalize_target
 
 
 class MacroRecorder:
@@ -19,6 +19,7 @@ class MacroRecorder:
         *,
         pre_ui: Any = None,
         post_ui: Any = None,
+        target: Any = None,
     ) -> Dict[str, Any]:
         now_ms = int(time.time() * 1000)
         elapsed_ms = (
@@ -35,6 +36,10 @@ class MacroRecorder:
             "recorded_at_ms": now_ms,
             "elapsed_since_previous_ms": elapsed_ms,
         }
+
+        normalized_target = normalize_target(target)
+        if normalized_target is not None:
+            macro_action["target"] = normalized_target
 
         if post_ui is not None:
             macro_action["post_state"] = build_screen_snapshot(post_ui)
